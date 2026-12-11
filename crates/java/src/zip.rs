@@ -2347,7 +2347,101 @@ pub(crate) const GZIP_INPUT_STREAM: oxjvm_vm::NativeClass = class(
     None,
 );
 
-const ZIP_INPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 2] = [
+/// Buffer the whole underlying stream and index its members with the platform
+/// zip parser. oxjvm inflates eagerly elsewhere too; serving `ZipInputStream`
+/// from the buffered archive keeps `getNextEntry`/`read` simple.
+fn zip_input_load(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    if read_int_field(vm, this, "zloaded") != 0 {
+        return Ok(());
+    }
+    let input = filter_in(vm, this);
+    let bytes = read_all_input(vm, input)?;
+    let raw = zip_byte_array(vm, &bytes)?;
+    write_ref_field(vm, this, "zbytes", "[B", raw);
+    // ZipInputStream reads local headers, not the central directory: an empty or
+    // unparseable stream simply has no entries (getNextEntry returns null) rather
+    // than raising ZipException the way ZipFile does.
+    let mut entries = Vec::new();
+    if let Ok(archive) = oxjvm_platform::zip::ZipArchive::new(&bytes) {
+        for entry in archive.entries() {
+            entries.push(zip_entry_from(vm, entry)?);
+        }
+    }
+    let list = crate::util::array_list_from(vm, &entries)?;
+    write_ref_field(vm, this, "zentries", "Ljava/util/List;", list);
+    write_int_field_named(vm, this, "zindex", -1);
+    write_int_field_named(vm, this, "zloaded", 1);
+    Ok(())
+}
+
+/// `ZipInputStream.getNextEntry`: advance to the next member and decompress it.
+fn zip_input_next(vm: &mut Vm<'_>, this: ObjectRef) -> Result<Value, VmError> {
+    if read_int_field(vm, this, "closed") != 0 {
+        return Err(vm.throw_new("java/io/IOException", Some("Stream closed")));
+    }
+    zip_input_load(vm, this)?;
+    let entries =
+        read_ref_field(vm, this, "zentries", "Ljava/util/List;").unwrap_or(ObjectRef::NULL);
+    let list = crate::util::array_list_elements(vm, entries);
+    let index = read_int_field(vm, this, "zindex") + 1;
+    write_int_field_named(vm, this, "zindex", index);
+    if index < 0 || index as usize >= list.len() {
+        write_buf_field(vm, this, "zdata", &[])?;
+        write_int_field_named(vm, this, "zpos", 0);
+        return object(ObjectRef::NULL);
+    }
+    let entry = list[index as usize];
+    let bytes = read_buf_field(vm, this, "zbytes");
+    let archive = oxjvm_platform::zip::ZipArchive::new(&bytes).map_err(|_| {
+        vm.throw_new(
+            "java/util/zip/ZipException",
+            Some("zip file is empty or malformed"),
+        )
+    })?;
+    let data = archive
+        .read_entry(&archive.entries()[index as usize])
+        .map_err(|_| vm.throw_new("java/util/zip/ZipException", Some("invalid entry data")))?;
+    write_buf_field(vm, this, "zdata", &data)?;
+    write_int_field_named(vm, this, "zpos", 0);
+    object(entry)
+}
+
+/// Serve bytes from the current member's decompressed data.
+fn zip_input_read(
+    vm: &mut Vm<'_>,
+    this: ObjectRef,
+    out: ObjectRef,
+    off: i32,
+    len: i32,
+) -> Result<Value, VmError> {
+    if read_int_field(vm, this, "closed") != 0 {
+        return Err(vm.throw_new("java/io/IOException", Some("Stream closed")));
+    }
+    if read_int_field(vm, this, "zindex") < 0 {
+        return int(-1);
+    }
+    let zdata = read_buf_field(vm, this, "zdata");
+    let zpos = read_int_field(vm, this, "zpos").max(0) as usize;
+    if zpos >= zdata.len() {
+        return int(-1);
+    }
+    if len == 0 {
+        return int(0);
+    }
+    let n = (len.max(0) as usize).min(zdata.len() - zpos);
+    for i in 0..n {
+        vm.array_set(
+            out,
+            off + i as i32,
+            Value::Int(i32::from(zdata[zpos + i] as i8)),
+            false,
+        )?;
+    }
+    write_int_field_named(vm, this, "zpos", (zpos + n) as i32);
+    int(n as i32)
+}
+
+const ZIP_INPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 8] = [
     method(
         "<init>",
         "(Ljava/io/InputStream;)V",
@@ -2374,6 +2468,50 @@ const ZIP_INPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 2] = [
             void()
         },
     ),
+    method(
+        "getNextEntry",
+        "()Ljava/util/zip/ZipEntry;",
+        ACC_PUBLIC,
+        |vm, _, args| zip_input_next(vm, receiver(args)),
+    ),
+    method("closeEntry", "()V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let zdata = read_buf_field(vm, this, "zdata");
+        write_int_field_named(vm, this, "zpos", zdata.len() as i32);
+        void()
+    }),
+    method("read", "()I", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let one = vm.allocate_array_of(ArrayComponent::Byte, 1)?;
+        let n = zip_input_read(vm, this, one, 0, 1)?.as_int();
+        if n <= 0 {
+            return int(-1);
+        }
+        int(vm.array_get(one, 0)?.as_int() & 0xFF)
+    }),
+    method("read", "([B)I", ACC_PUBLIC, |vm, _, args| {
+        let out = ref_arg(args, 1);
+        let len = vm.array_length(out)? as i32;
+        zip_input_read(vm, receiver(args), out, 0, len)
+    }),
+    method("read", "([BII)I", ACC_PUBLIC, |vm, _, args| {
+        zip_input_read(
+            vm,
+            receiver(args),
+            ref_arg(args, 1),
+            crate::int_arg(args, 2),
+            crate::int_arg(args, 3),
+        )
+    }),
+    method("available", "()I", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        if read_int_field(vm, this, "closed") != 0 {
+            return Err(vm.throw_new("java/io/IOException", Some("Stream closed")));
+        }
+        let zdata = read_buf_field(vm, this, "zdata");
+        let zpos = read_int_field(vm, this, "zpos").max(0) as usize;
+        int(i32::from(zpos < zdata.len()))
+    }),
 ];
 
 pub(crate) const ZIP_INPUT_STREAM: oxjvm_vm::NativeClass = class(
@@ -2381,7 +2519,14 @@ pub(crate) const ZIP_INPUT_STREAM: oxjvm_vm::NativeClass = class(
     Some("java/util/zip/InflaterInputStream"),
     &[],
     ACC_PUBLIC,
-    &[],
+    &[
+        field("zbytes", "[B", ACC_PRIVATE, None),
+        field("zentries", "Ljava/util/List;", ACC_PRIVATE, None),
+        field("zindex", "I", ACC_PRIVATE, None),
+        field("zdata", "[B", ACC_PRIVATE, None),
+        field("zpos", "I", ACC_PRIVATE, None),
+        field("zloaded", "I", ACC_PRIVATE, None),
+    ],
     &ZIP_INPUT_STREAM_METHODS,
     None,
 );
