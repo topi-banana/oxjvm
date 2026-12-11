@@ -2359,7 +2359,7 @@ fn zip_input_load(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
     let raw = zip_byte_array(vm, &bytes)?;
     write_ref_field(vm, this, "zbytes", "[B", raw);
     // ZipInputStream reads local headers, not the central directory: an empty or
-    // unparseable stream simply has no entries (getNextEntry returns null) rather
+    // unparsable stream simply has no entries (getNextEntry returns null) rather
     // than raising ZipException the way ZipFile does.
     let mut entries = Vec::new();
     if let Ok(archive) = oxjvm_platform::zip::ZipArchive::new(&bytes) {
