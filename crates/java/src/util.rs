@@ -4796,7 +4796,7 @@ const ARRAYS_METHODS: [oxjvm_vm::NativeMethodDef; 211] = [
     ),
     method(
         "parallelPrefix",
-        "([JJILjava/util/function/LongBinaryOperator;)V",
+        "([JIILjava/util/function/LongBinaryOperator;)V",
         ACC_PUBLIC | ACC_STATIC,
         |vm, _, args| {
             arrays_parallel_prefix_long(
@@ -4816,7 +4816,7 @@ const ARRAYS_METHODS: [oxjvm_vm::NativeMethodDef; 211] = [
     ),
     method(
         "parallelPrefix",
-        "([DDILjava/util/function/DoubleBinaryOperator;)V",
+        "([DIILjava/util/function/DoubleBinaryOperator;)V",
         ACC_PUBLIC | ACC_STATIC,
         |vm, _, args| {
             arrays_parallel_prefix_double(
