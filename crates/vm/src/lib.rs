@@ -243,6 +243,10 @@ pub struct Vm<'a> {
     /// Cached boxed primitives, keyed by wrapper tag and value, so the wrapper classes can keep
     /// their identity guarantees.
     pub(crate) boxed_cache: BTreeMap<(u8, i64), Ref>,
+    /// Absolute paths registered via `File.deleteOnExit`, in registration order. The launcher
+    /// deletes them in reverse order (LIFO, so a directory is removed after its contents) when
+    /// the VM finishes, mirroring `java.io.File.DeleteOnExitHook`.
+    pub delete_on_exit: Vec<String>,
 }
 
 impl<'a> Vm<'a> {
@@ -307,6 +311,7 @@ impl<'a> Vm<'a> {
             file_user_dir: None,
             booted: false,
             boxed_cache: BTreeMap::new(),
+            delete_on_exit: Vec::new(),
         };
         vm.heap.set_limit_bytes(limit_bytes);
         vm.boot();

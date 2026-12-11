@@ -545,7 +545,7 @@ fn run(args: &[String]) -> ExitCode {
     let mut host = StdHost::new(classpath, &overrides);
     let mut vm = Vm::with_options(&mut host, oxjvm_java::natives(), options);
     let argument_refs: Vec<&str> = program_args.iter().map(String::as_str).collect();
-    match vm.run_main(main_class, &argument_refs) {
+    let exit_code = match vm.run_main(main_class, &argument_refs) {
         Ok(status) => ExitCode::from((status & 0xFF) as u8),
         Err(VmError::Exit(status)) => ExitCode::from((status & 0xFF) as u8),
         Err(VmError::Thrown(exception)) => {
@@ -556,7 +556,14 @@ fn run(args: &[String]) -> ExitCode {
             eprintln!("oxjvm: {error}");
             ExitCode::FAILURE
         }
+    };
+    // File.deleteOnExit: delete registered paths in reverse (LIFO) order so a
+    // directory is removed after its contents, mirroring DeleteOnExitHook.
+    // Best-effort: a non-empty directory (unregistered contents) is left in place.
+    for path in vm.delete_on_exit.iter().rev() {
+        let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
     }
+    exit_code
 }
 
 /// The maximum heap the launcher picks when `-Xmx` is absent.

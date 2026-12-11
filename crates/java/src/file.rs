@@ -519,9 +519,14 @@ const FILE_METHODS: [oxjvm_vm::NativeMethodDef; 55] = [
         |vm, _, args| file_create_temp_file(vm, args),
     ),
     method("deleteOnExit", "()V", ACC_PUBLIC, |vm, _, args| {
-        // Best-effort: the host cleans up /tmp periodically; the VM does not
-        // run a shutdown hook.
-        let _ = file_path(vm, receiver(args));
+        // Register the resolved absolute path; the launcher deletes registered
+        // paths in reverse (LIFO) order when the VM finishes, mirroring
+        // java.io.File.DeleteOnExitHook (a directory is removed after its contents).
+        let path = file_path(vm, receiver(args));
+        let path = fs_resolve(vm, &path);
+        if !vm.delete_on_exit.iter().any(|p| p == &path) {
+            vm.delete_on_exit.push(path);
+        }
         void()
     }),
     method("setReadOnly", "()Z", ACC_PUBLIC, |vm, _, args| {
