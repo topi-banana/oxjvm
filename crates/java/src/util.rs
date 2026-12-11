@@ -29283,7 +29283,231 @@ pub(crate) const TIME_ZONE: oxjvm_vm::NativeClass = class(
     None,
 );
 
-const SIMPLE_TIME_ZONE_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
+/// Days per month (non-leap), indexed by `Calendar.JANUARY`..`DECEMBER` (0..11).
+const STZ_MONTH_LENGTH: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/// `SimpleTimeZone.decodeStartRule`: derive `startMode`, normalise the day/day-of-week
+/// signs, and refresh `useDaylight` (true only when both start and end days are set).
+fn stz_decode_start(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    let start_day = crate::lang::read_int_field(vm, this, "startDay");
+    let end_day = crate::lang::read_int_field(vm, this, "endDay");
+    crate::lang::write_int_field(
+        vm,
+        this,
+        "useDaylight",
+        i32::from(start_day != 0 && end_day != 0),
+    );
+    if start_day == 0 {
+        return Ok(());
+    }
+    let month = crate::lang::read_int_field(vm, this, "startMonth");
+    if !(0..=11).contains(&month) {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some(&alloc::format!("Illegal start month {month}")),
+        ));
+    }
+    let time = crate::lang::read_int_field(vm, this, "startTime");
+    if !(0..=86_400_000).contains(&time) {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some("Illegal start time"),
+        ));
+    }
+    let mut dow = crate::lang::read_int_field(vm, this, "startDayOfWeek");
+    let mut day = start_day;
+    let mode = if dow == 0 {
+        1
+    } else if dow > 0 {
+        2
+    } else {
+        dow = -dow;
+        if day > 0 {
+            3
+        } else {
+            day = -day;
+            4
+        }
+    };
+    if dow > 7 {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some("Illegal start day of week"),
+        ));
+    }
+    if mode == 2 {
+        if !(-5..=5).contains(&day) {
+            return Err(vm.throw_new(
+                "java/lang/IllegalArgumentException",
+                Some(&alloc::format!("Illegal start day of week in month {day}")),
+            ));
+        }
+    } else if day < 1 || day > STZ_MONTH_LENGTH[month as usize] {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some(&alloc::format!("Illegal start day {day}")),
+        ));
+    }
+    crate::lang::write_int_field(vm, this, "startDayOfWeek", dow);
+    crate::lang::write_int_field(vm, this, "startDay", day);
+    crate::lang::write_int_field(vm, this, "startMode", mode);
+    Ok(())
+}
+
+/// `SimpleTimeZone.decodeEndRule`: the end-side counterpart of `stz_decode_start`.
+fn stz_decode_end(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    let start_day = crate::lang::read_int_field(vm, this, "startDay");
+    let end_day = crate::lang::read_int_field(vm, this, "endDay");
+    crate::lang::write_int_field(
+        vm,
+        this,
+        "useDaylight",
+        i32::from(start_day != 0 && end_day != 0),
+    );
+    if end_day == 0 {
+        return Ok(());
+    }
+    let month = crate::lang::read_int_field(vm, this, "endMonth");
+    if !(0..=11).contains(&month) {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some(&alloc::format!("Illegal end month {month}")),
+        ));
+    }
+    let time = crate::lang::read_int_field(vm, this, "endTime");
+    if !(0..=86_400_000).contains(&time) {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some("Illegal end time"),
+        ));
+    }
+    let mut dow = crate::lang::read_int_field(vm, this, "endDayOfWeek");
+    let mut day = end_day;
+    let mode = if dow == 0 {
+        1
+    } else if dow > 0 {
+        2
+    } else {
+        dow = -dow;
+        if day > 0 {
+            3
+        } else {
+            day = -day;
+            4
+        }
+    };
+    if dow > 7 {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some("Illegal end day of week"),
+        ));
+    }
+    if mode == 2 {
+        if !(-5..=5).contains(&day) {
+            return Err(vm.throw_new(
+                "java/lang/IllegalArgumentException",
+                Some(&alloc::format!("Illegal end day of week in month {day}")),
+            ));
+        }
+    } else if day < 1 || day > STZ_MONTH_LENGTH[month as usize] {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some(&alloc::format!("Illegal end day {day}")),
+        ));
+    }
+    crate::lang::write_int_field(vm, this, "endDayOfWeek", dow);
+    crate::lang::write_int_field(vm, this, "endDay", day);
+    crate::lang::write_int_field(vm, this, "endMode", mode);
+    Ok(())
+}
+
+/// Shared `SimpleTimeZone` constructor body. `v` holds, in order: rawOffset,
+/// startMonth, startDay, startDayOfWeek, startTime, startTimeMode, endMonth,
+/// endDay, endDayOfWeek, endTime, endTimeMode, dstSavings.
+fn stz_init(vm: &mut Vm<'_>, this: ObjectRef, id: ObjectRef, v: [i32; 12]) -> Result<(), VmError> {
+    if id.is_null() {
+        return Err(vm.throw_new("java/lang/NullPointerException", None));
+    }
+    let (declaring, field) = vm.find_field(vm.class_of(this), "id", "Ljava/lang/String;")?;
+    vm.set_instance_ref(this, declaring, field, id);
+    const NAMES: [&str; 12] = [
+        "rawOffset",
+        "startMonth",
+        "startDay",
+        "startDayOfWeek",
+        "startTime",
+        "startTimeMode",
+        "endMonth",
+        "endDay",
+        "endDayOfWeek",
+        "endTime",
+        "endTimeMode",
+        "dstSavings",
+    ];
+    for (name, value) in NAMES.iter().zip(v.iter()) {
+        crate::lang::write_int_field(vm, this, name, *value);
+    }
+    stz_decode_start(vm, this)?;
+    stz_decode_end(vm, this)?;
+    if v[11] <= 0 {
+        return Err(vm.throw_new(
+            "java/lang/IllegalArgumentException",
+            Some(&alloc::format!("Illegal daylight saving value: {}", v[11])),
+        ));
+    }
+    Ok(())
+}
+
+/// `SimpleTimeZone.hasSameRules`: rawOffset and useDaylight must always match; the
+/// DST rule fields only matter when daylight time is actually in use.
+fn stz_same_rules(vm: &Vm<'_>, a: ObjectRef, b: ObjectRef) -> bool {
+    if crate::lang::read_int_field(vm, a, "rawOffset")
+        != crate::lang::read_int_field(vm, b, "rawOffset")
+    {
+        return false;
+    }
+    let use_daylight = crate::lang::read_int_field(vm, a, "useDaylight");
+    if use_daylight != crate::lang::read_int_field(vm, b, "useDaylight") {
+        return false;
+    }
+    if use_daylight == 0 {
+        return true;
+    }
+    const RULE_FIELDS: [&str; 14] = [
+        "dstSavings",
+        "startMode",
+        "startMonth",
+        "startDay",
+        "startDayOfWeek",
+        "startTime",
+        "startTimeMode",
+        "endMode",
+        "endMonth",
+        "endDay",
+        "endDayOfWeek",
+        "endTime",
+        "endTimeMode",
+        "startYear",
+    ];
+    for name in RULE_FIELDS {
+        if crate::lang::read_int_field(vm, a, name) != crate::lang::read_int_field(vm, b, name) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Java `String.hashCode` over the zone ID's UTF-16 code units.
+fn stz_id_hash(vm: &Vm<'_>, this: ObjectRef) -> i32 {
+    let id = time_zone_id(vm, this);
+    let mut hash: i32 = 0;
+    for unit in id.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+    }
+    hash
+}
+
+const SIMPLE_TIME_ZONE_METHODS: [oxjvm_vm::NativeMethodDef; 18] = [
     method(
         "<init>",
         "(ILjava/lang/String;)V",
@@ -29302,6 +29526,107 @@ const SIMPLE_TIME_ZONE_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
             void()
         },
     ),
+    method(
+        "<init>",
+        "(ILjava/lang/String;IIIIIIII)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            stz_init(
+                vm,
+                receiver(args),
+                ref_arg(args, 2),
+                [
+                    int_arg(args, 1),
+                    int_arg(args, 3),
+                    int_arg(args, 4),
+                    int_arg(args, 5),
+                    int_arg(args, 6),
+                    0,
+                    int_arg(args, 7),
+                    int_arg(args, 8),
+                    int_arg(args, 9),
+                    int_arg(args, 10),
+                    0,
+                    3_600_000,
+                ],
+            )?;
+            void()
+        },
+    ),
+    method(
+        "<init>",
+        "(ILjava/lang/String;IIIIIIIII)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            stz_init(
+                vm,
+                receiver(args),
+                ref_arg(args, 2),
+                [
+                    int_arg(args, 1),
+                    int_arg(args, 3),
+                    int_arg(args, 4),
+                    int_arg(args, 5),
+                    int_arg(args, 6),
+                    0,
+                    int_arg(args, 7),
+                    int_arg(args, 8),
+                    int_arg(args, 9),
+                    int_arg(args, 10),
+                    0,
+                    int_arg(args, 11),
+                ],
+            )?;
+            void()
+        },
+    ),
+    method(
+        "<init>",
+        "(ILjava/lang/String;IIIIIIIIIII)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            stz_init(
+                vm,
+                receiver(args),
+                ref_arg(args, 2),
+                [
+                    int_arg(args, 1),
+                    int_arg(args, 3),
+                    int_arg(args, 4),
+                    int_arg(args, 5),
+                    int_arg(args, 6),
+                    int_arg(args, 7),
+                    int_arg(args, 8),
+                    int_arg(args, 9),
+                    int_arg(args, 10),
+                    int_arg(args, 11),
+                    int_arg(args, 12),
+                    int_arg(args, 13),
+                ],
+            )?;
+            void()
+        },
+    ),
+    method("setStartRule", "(IIII)V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        crate::lang::write_int_field(vm, this, "startMonth", int_arg(args, 1));
+        crate::lang::write_int_field(vm, this, "startDay", int_arg(args, 2));
+        crate::lang::write_int_field(vm, this, "startDayOfWeek", int_arg(args, 3));
+        crate::lang::write_int_field(vm, this, "startTime", int_arg(args, 4));
+        crate::lang::write_int_field(vm, this, "startTimeMode", 0);
+        stz_decode_start(vm, this)?;
+        void()
+    }),
+    method("setEndRule", "(IIII)V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        crate::lang::write_int_field(vm, this, "endMonth", int_arg(args, 1));
+        crate::lang::write_int_field(vm, this, "endDay", int_arg(args, 2));
+        crate::lang::write_int_field(vm, this, "endDayOfWeek", int_arg(args, 3));
+        crate::lang::write_int_field(vm, this, "endTime", int_arg(args, 4));
+        crate::lang::write_int_field(vm, this, "endTimeMode", 0);
+        stz_decode_end(vm, this)?;
+        void()
+    }),
     method("getRawOffset", "()I", ACC_PUBLIC, |vm, _, args| {
         int(crate::lang::read_int_field(vm, receiver(args), "rawOffset"))
     }),
@@ -29322,8 +29647,8 @@ const SIMPLE_TIME_ZONE_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
             "dstSavings",
         ))
     }),
-    method("useDaylightTime", "()Z", ACC_PUBLIC, |_, _, _| {
-        boolean(false)
+    method("useDaylightTime", "()Z", ACC_PUBLIC, |vm, _, args| {
+        boolean(crate::lang::read_int_field(vm, receiver(args), "useDaylight") != 0)
     }),
     method(
         "inDaylightTime",
@@ -29336,23 +29661,80 @@ const SIMPLE_TIME_ZONE_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
         "(Ljava/util/TimeZone;)Z",
         ACC_PUBLIC,
         |vm, _, args| {
+            let this = receiver(args);
             let other = ref_arg(args, 1);
+            if this == other {
+                return boolean(true);
+            }
             if other.is_null() {
                 return boolean(false);
             }
-            let this = receiver(args);
-            boolean(
-                vm.class_of(this) == vm.class_of(other)
-                    && crate::lang::read_int_field(vm, this, "rawOffset")
-                        == crate::lang::read_int_field(vm, other, "rawOffset")
-                    && crate::lang::read_int_field(vm, this, "dstSavings")
-                        == crate::lang::read_int_field(vm, other, "dstSavings"),
-            )
+            let stz = vm.resolve_class("java/util/SimpleTimeZone")?;
+            if !vm.is_instance(other, stz) {
+                return boolean(false);
+            }
+            boolean(stz_same_rules(vm, this, other))
         },
     ),
-    method("observesDaylightTime", "()Z", ACC_PUBLIC, |_, _, _| {
-        boolean(false)
+    method("observesDaylightTime", "()Z", ACC_PUBLIC, |vm, _, args| {
+        boolean(crate::lang::read_int_field(vm, receiver(args), "useDaylight") != 0)
     }),
+    method(
+        "equals",
+        "(Ljava/lang/Object;)Z",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let this = receiver(args);
+            let other = ref_arg(args, 1);
+            if this == other {
+                return boolean(true);
+            }
+            if other.is_null() {
+                return boolean(false);
+            }
+            let stz = vm.resolve_class("java/util/SimpleTimeZone")?;
+            if !vm.is_instance(other, stz) {
+                return boolean(false);
+            }
+            if time_zone_id(vm, this) != time_zone_id(vm, other) {
+                return boolean(false);
+            }
+            boolean(stz_same_rules(vm, this, other))
+        },
+    ),
+    method("hashCode", "()I", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let use_daylight = crate::lang::read_int_field(vm, this, "useDaylight") != 0;
+        let mut hash = 31i32
+            .wrapping_mul(stz_id_hash(vm, this))
+            .wrapping_add(crate::lang::read_int_field(vm, this, "rawOffset"));
+        hash = 31i32
+            .wrapping_mul(hash)
+            .wrapping_add(if use_daylight { 1231 } else { 1237 });
+        if use_daylight {
+            for name in [
+                "startMonth",
+                "startDay",
+                "startDayOfWeek",
+                "startTime",
+                "endMonth",
+                "endDay",
+                "endDayOfWeek",
+                "endTime",
+            ] {
+                hash = 31i32
+                    .wrapping_mul(hash)
+                    .wrapping_add(crate::lang::read_int_field(vm, this, name));
+            }
+        }
+        int(hash)
+    }),
+    method(
+        "clone",
+        "()Ljava/lang/Object;",
+        ACC_PUBLIC,
+        |vm, _, args| object(vm.clone_object(receiver(args))?),
+    ),
 ];
 
 pub(crate) const SIMPLE_TIME_ZONE: oxjvm_vm::NativeClass = class(
@@ -29363,6 +29745,20 @@ pub(crate) const SIMPLE_TIME_ZONE: oxjvm_vm::NativeClass = class(
     &[
         field("rawOffset", "I", ACC_PRIVATE, None),
         field("dstSavings", "I", ACC_PRIVATE, None),
+        field("startMonth", "I", ACC_PRIVATE, None),
+        field("startDay", "I", ACC_PRIVATE, None),
+        field("startDayOfWeek", "I", ACC_PRIVATE, None),
+        field("startTime", "I", ACC_PRIVATE, None),
+        field("startTimeMode", "I", ACC_PRIVATE, None),
+        field("endMonth", "I", ACC_PRIVATE, None),
+        field("endDay", "I", ACC_PRIVATE, None),
+        field("endDayOfWeek", "I", ACC_PRIVATE, None),
+        field("endTime", "I", ACC_PRIVATE, None),
+        field("endTimeMode", "I", ACC_PRIVATE, None),
+        field("startMode", "I", ACC_PRIVATE, None),
+        field("endMode", "I", ACC_PRIVATE, None),
+        field("startYear", "I", ACC_PRIVATE, None),
+        field("useDaylight", "I", ACC_PRIVATE, None),
     ],
     &SIMPLE_TIME_ZONE_METHODS,
     None,
