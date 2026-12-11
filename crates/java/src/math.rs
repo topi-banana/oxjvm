@@ -2637,6 +2637,81 @@ fn math_mul_exact_long(
         .map(Value::Long)
 }
 
+// Unsigned exact arithmetic (JDK 25+ `Math.unsignedMultiplyExact` / `unsignedPowExact`).
+// The helpers return the JDK's overflow message so the native wrappers can throw it verbatim.
+
+/// Product of two unsigned ints, erroring if it overflows an unsigned int (`Math.unsignedMultiplyExact(int,int)`).
+fn unsigned_mul_exact_int(x: i32, y: i32) -> Result<i32, &'static str> {
+    let r = u64::from(x as u32) * u64::from(y as u32);
+    if r >> 32 != 0 {
+        Err("unsigned integer overflow")
+    } else {
+        Ok(r as i32)
+    }
+}
+
+/// Product of two unsigned longs, erroring if it overflows an unsigned long (`Math.unsignedMultiplyExact(long,long)`).
+fn unsigned_mul_exact_long(x: i64, y: i64) -> Result<i64, &'static str> {
+    let low = x.wrapping_mul(y);
+    let high = (u128::from(x as u64) * u128::from(y as u64)) >> 64;
+    if high == 0 {
+        Ok(low)
+    } else {
+        Err("unsigned long overflow")
+    }
+}
+
+/// Unsigned int base raised to `n`, erroring on negative exponent or unsigned-int overflow
+/// (`Math.unsignedPowExact(int,int)`).  Repeated squaring; the plain `p * x` piggybacks on the
+/// squaring step to detect overflow, exactly as the JDK does.
+fn unsigned_pow_exact_int(x: i32, n: i32) -> Result<i32, &'static str> {
+    if n < 0 {
+        return Err("negative exponent");
+    }
+    if n == 0 {
+        return Ok(1);
+    }
+    if x == 0 || x == 1 {
+        return Ok(x);
+    }
+    let mut x = x;
+    let mut p: i32 = 1;
+    let mut n = n;
+    while n > 1 {
+        if n & 1 != 0 {
+            p = p.wrapping_mul(x);
+        }
+        x = unsigned_mul_exact_int(x, x)?;
+        n = ((n as u32) >> 1) as i32;
+    }
+    unsigned_mul_exact_int(p, x)
+}
+
+/// Unsigned long base raised to `n`, erroring on negative exponent or unsigned-long overflow
+/// (`Math.unsignedPowExact(long,int)`).
+fn unsigned_pow_exact_long(x: i64, n: i32) -> Result<i64, &'static str> {
+    if n < 0 {
+        return Err("negative exponent");
+    }
+    if n == 0 {
+        return Ok(1);
+    }
+    if x == 0 || x == 1 {
+        return Ok(x);
+    }
+    let mut x = x;
+    let mut p: i64 = 1;
+    let mut n = n;
+    while n > 1 {
+        if n & 1 != 0 {
+            p = p.wrapping_mul(x);
+        }
+        x = unsigned_mul_exact_long(x, x)?;
+        n = ((n as u32) >> 1) as i32;
+    }
+    unsigned_mul_exact_long(p, x)
+}
+
 // -------------------------------------------------------------------------------------------
 // Fused multiply-add, correctly rounded via exact integer arithmetic (no hardware FMA in
 // no_std). The product mantissa (at most 2*mb bits) and the addend are aligned in a u128
@@ -3580,9 +3655,57 @@ macro_rules! math_methods {
                         ));
                     }
                     let result = x.checked_pow(n as u32).ok_or_else(|| {
-                        vm.throw_new("java/lang/ArithmeticException", Some("integer overflow"))
+                        vm.throw_new("java/lang/ArithmeticException", Some("long overflow"))
                     })?;
                     long(result)
+                },
+            ),
+            method(
+                "unsignedMultiplyExact",
+                "(II)I",
+                ACC_PUBLIC | ACC_STATIC,
+                |vm, _, args| match unsigned_mul_exact_int(int_arg(args, 0), int_arg(args, 1)) {
+                    Ok(r) => int(r),
+                    Err(msg) => Err(vm.throw_new("java/lang/ArithmeticException", Some(msg))),
+                },
+            ),
+            method(
+                "unsignedMultiplyExact",
+                "(JI)J",
+                ACC_PUBLIC | ACC_STATIC,
+                |vm, _, args| match unsigned_mul_exact_long(
+                    long_arg(args, 0),
+                    i64::from(int_arg(args, 1) as u32),
+                ) {
+                    Ok(r) => long(r),
+                    Err(msg) => Err(vm.throw_new("java/lang/ArithmeticException", Some(msg))),
+                },
+            ),
+            method(
+                "unsignedMultiplyExact",
+                "(JJ)J",
+                ACC_PUBLIC | ACC_STATIC,
+                |vm, _, args| match unsigned_mul_exact_long(long_arg(args, 0), long_arg(args, 1)) {
+                    Ok(r) => long(r),
+                    Err(msg) => Err(vm.throw_new("java/lang/ArithmeticException", Some(msg))),
+                },
+            ),
+            method(
+                "unsignedPowExact",
+                "(II)I",
+                ACC_PUBLIC | ACC_STATIC,
+                |vm, _, args| match unsigned_pow_exact_int(int_arg(args, 0), int_arg(args, 1)) {
+                    Ok(r) => int(r),
+                    Err(msg) => Err(vm.throw_new("java/lang/ArithmeticException", Some(msg))),
+                },
+            ),
+            method(
+                "unsignedPowExact",
+                "(JI)J",
+                ACC_PUBLIC | ACC_STATIC,
+                |vm, _, args| match unsigned_pow_exact_long(long_arg(args, 0), int_arg(args, 1)) {
+                    Ok(r) => long(r),
+                    Err(msg) => Err(vm.throw_new("java/lang/ArithmeticException", Some(msg))),
                 },
             ),
             method("expm1", "(D)D", ACC_PUBLIC | ACC_STATIC, |_, _, args| {
@@ -3613,8 +3736,8 @@ macro_rules! math_methods {
     }};
 }
 
-const MATH_METHODS: [oxjvm_vm::NativeMethodDef; 103] = math_methods!();
-const STRICT_MATH_METHODS: [oxjvm_vm::NativeMethodDef; 103] = math_methods!();
+const MATH_METHODS: [oxjvm_vm::NativeMethodDef; 108] = math_methods!();
+const STRICT_MATH_METHODS: [oxjvm_vm::NativeMethodDef; 108] = math_methods!();
 
 pub(crate) const MATH: oxjvm_vm::NativeClass = class(
     "java/lang/Math",
