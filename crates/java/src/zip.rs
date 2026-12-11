@@ -1573,7 +1573,7 @@ fn inflater_do_inflate(
     }
 }
 
-const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 16] = [
+const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         write_int_field_named(vm, receiver(args), "nowrap", 0);
         void()
@@ -1661,6 +1661,12 @@ const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 16] = [
         void()
     }),
     method("end", "()V", ACC_PUBLIC, |_, _, _| void()),
+    method("close", "()V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let (class, end) = vm.resolve_virtual_method(this, "end", "()V")?;
+        vm.invoke_method(class, end, vec![Value::Ref(this)])?;
+        void()
+    }),
 ];
 
 pub(crate) const INFLATER: oxjvm_vm::NativeClass = class(
@@ -1737,7 +1743,7 @@ fn deflater_do_deflate(
     int(n)
 }
 
-const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
+const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         write_int_field_named(vm, this, "level", -1);
@@ -1853,6 +1859,12 @@ const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
         void()
     }),
     method("end", "()V", ACC_PUBLIC, |_, _, _| void()),
+    method("close", "()V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let (class, end) = vm.resolve_virtual_method(this, "end", "()V")?;
+        vm.invoke_method(class, end, vec![Value::Ref(this)])?;
+        void()
+    }),
 ];
 
 pub(crate) const DEFLATER: oxjvm_vm::NativeClass = class(
@@ -2863,6 +2875,17 @@ fn inflater_output_ensure_open(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), V
     Ok(())
 }
 
+/// After `finish()` on a stream that owns its default Inflater, writes must throw
+/// (`InflaterOutputStream.write`: `usesDefaultInflater && defaultInflaterClosed`).
+fn inflater_output_check_writable(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    if read_int_field(vm, this, "usesDefaultInflater") != 0
+        && read_int_field(vm, this, "defaultInflaterClosed") != 0
+    {
+        return Err(vm.throw_new("java/io/IOException", Some("Inflater closed")));
+    }
+    Ok(())
+}
+
 fn inflater_output_finish(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
     if read_int_field(vm, this, "done") != 0 {
         return Ok(());
@@ -2885,6 +2908,13 @@ fn inflater_output_finish(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmErro
         write_out_bytes(vm, out, &slice)?;
     }
     write_int_field_named(vm, this, "done", 1);
+    if read_int_field(vm, this, "usesDefaultInflater") != 0 {
+        if !inf.is_null() {
+            let (class, end) = vm.resolve_virtual_method(inf, "end", "()V")?;
+            vm.invoke_method(class, end, vec![Value::Ref(inf)])?;
+        }
+        write_int_field_named(vm, this, "defaultInflaterClosed", 1);
+    }
     Ok(())
 }
 
@@ -2912,6 +2942,7 @@ const INFLATER_OUTPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 9] = [
             let this = receiver(args);
             let inf = new_instance(vm, "java/util/zip/Inflater")?;
             inflater_output_ctor(vm, this, ref_arg(args, 1), inf)?;
+            write_int_field_named(vm, this, "usesDefaultInflater", 1);
             void()
         },
     ),
@@ -2939,6 +2970,7 @@ const INFLATER_OUTPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 9] = [
     method("write", "(I)V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         inflater_output_ensure_open(vm, this)?;
+        inflater_output_check_writable(vm, this)?;
         let byte = crate::int_arg(args, 1) as u8;
         append_ibuf(vm, this, &[byte])?;
         void()
@@ -2946,6 +2978,7 @@ const INFLATER_OUTPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 9] = [
     method("write", "([B)V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         inflater_output_ensure_open(vm, this)?;
+        inflater_output_check_writable(vm, this)?;
         let bytes = crate::lang::array_bytes(vm, ref_arg(args, 1))?;
         append_ibuf(vm, this, &bytes)?;
         void()
@@ -2953,6 +2986,7 @@ const INFLATER_OUTPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 9] = [
     method("write", "([BII)V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         inflater_output_ensure_open(vm, this)?;
+        inflater_output_check_writable(vm, this)?;
         let bytes = crate::lang::array_bytes(vm, ref_arg(args, 1))?;
         let off = crate::int_arg(args, 2);
         let len = crate::int_arg(args, 3);
@@ -3004,6 +3038,8 @@ pub(crate) const INFLATER_OUTPUT_STREAM: oxjvm_vm::NativeClass = class(
         field("ibuf", "[B", ACC_PRIVATE, None),
         field("done", "I", ACC_PRIVATE, None),
         field("closed", "I", ACC_PRIVATE, None),
+        field("usesDefaultInflater", "I", ACC_PRIVATE, None),
+        field("defaultInflaterClosed", "I", ACC_PRIVATE, None),
     ],
     &INFLATER_OUTPUT_STREAM_METHODS,
     None,
