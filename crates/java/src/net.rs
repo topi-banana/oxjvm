@@ -1704,6 +1704,33 @@ const URL_METHODS: [oxjvm_vm::NativeMethodDef; 23] = [
         |vm, _, args| {
             let text = url_text(vm, receiver(args));
             let parts = url_parts(&text);
+            if parts.protocol == "jar" {
+                // jar:file:<path>!/<member>: read the member from the nested jar.
+                let (inner, member) = parts
+                    .path
+                    .split_once("!/")
+                    .ok_or_else(|| vm.throw_new("java/io/IOException", Some("no !/ in jar URL")))?;
+                let member = match member.find(['?', '#']) {
+                    Some(end) => &member[..end],
+                    None => member,
+                };
+                let file_path = inner.strip_prefix("file:").unwrap_or(inner);
+                let bytes = vm
+                    .host
+                    .filesystem()
+                    .and_then(|fs| fs.read(file_path))
+                    .ok_or_else(|| {
+                        vm.throw_new("java/io/FileNotFoundException", Some(file_path))
+                    })?;
+                let archive = oxjvm_platform::zip::ZipArchive::new(&bytes).map_err(|_| {
+                    vm.throw_new("java/util/zip/ZipException", Some("malformed zip"))
+                })?;
+                let data = archive
+                    .read(member)
+                    .map_err(|_| vm.throw_new("java/util/zip/ZipException", Some("invalid entry")))?
+                    .ok_or_else(|| vm.throw_new("java/io/FileNotFoundException", Some(member)))?;
+                return crate::zip::zip_file_input_stream(vm, &data);
+            }
             if parts.protocol != "file" {
                 return Err(vm.throw_new(
                     "java/io/IOException",
