@@ -4057,6 +4057,10 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
         |vm, _, args| {
             let this = receiver(args);
             let url = ref_arg(args, 1);
+            // The JDK ignores a null URL and a URL already present in the search.
+            if url.is_null() {
+                return void();
+            }
             let class = vm.class_of(this);
             let urls = vm
                 .read_ref_field(this, class, "urls", "[Ljava/net/URL;")
@@ -4066,6 +4070,13 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
             } else {
                 vm.array_length(urls)?
             };
+            let spec = url_text(vm, url);
+            for index in 0..length {
+                let element = vm.array_get(urls, index as i32)?.as_ref();
+                if !element.is_null() && url_text(vm, element) == spec {
+                    return void();
+                }
+            }
             let url_class = vm.resolve_class("java/net/URL")?;
             let array = vm.allocate_object_array(url_class, length + 1)?;
             for index in 0..length {
