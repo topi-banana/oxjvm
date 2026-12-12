@@ -87,8 +87,19 @@ const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
         "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
         ACC_PUBLIC,
         |vm, _, args| {
-            let map = attributes_map(vm, receiver(args));
-            let key = attribute_key(vm, ref_arg(args, 1))?;
+            let this = receiver(args);
+            let key = ref_arg(args, 1);
+            let value = ref_arg(args, 2);
+            // JDK: map.put((Attributes.Name) name, (String) value).
+            let name_class = vm.resolve_class("java/util/jar/Attributes$Name")?;
+            if !key.is_null() && !vm.is_instance(key, name_class) {
+                return Err(vm.throw_new("java/lang/ClassCastException", None));
+            }
+            let string_class = vm.resolve_class("java/lang/String")?;
+            if !value.is_null() && !vm.is_instance(value, string_class) {
+                return Err(vm.throw_new("java/lang/ClassCastException", None));
+            }
+            let map = attributes_map(vm, this);
             let (class, method) = vm.resolve_virtual_method(
                 map,
                 "put",
@@ -97,11 +108,7 @@ const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
             vm.invoke_method(
                 class,
                 method,
-                vec![
-                    Value::Ref(map),
-                    Value::Ref(key),
-                    Value::Ref(ref_arg(args, 2)),
-                ],
+                vec![Value::Ref(map), Value::Ref(key), Value::Ref(value)],
             )
         },
     ),
@@ -209,13 +216,17 @@ const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
         vm.invoke_method(class, method, vec![Value::Ref(map)])
     }),
     method("putAll", "(Ljava/util/Map;)V", ACC_PUBLIC, |vm, _, args| {
-        let map = attributes_map(vm, receiver(args));
+        let this = receiver(args);
         let source = ref_arg(args, 1);
-        if source.is_null() {
-            return Err(vm.throw_new("java/lang/NullPointerException", None));
+        // JDK: if (!(attr instanceof Attributes)) throw new ClassCastException();
+        let attr_class = vm.resolve_class("java/util/jar/Attributes")?;
+        if source.is_null() || !vm.is_instance(source, attr_class) {
+            return Err(vm.throw_new("java/lang/ClassCastException", None));
         }
+        let map = attributes_map(vm, this);
+        let source_map = attributes_map(vm, source);
         let (class, method) = vm.resolve_virtual_method(map, "putAll", "(Ljava/util/Map;)V")?;
-        vm.invoke_method(class, method, vec![Value::Ref(map), Value::Ref(source)])?;
+        vm.invoke_method(class, method, vec![Value::Ref(map), Value::Ref(source_map)])?;
         void()
     }),
     method("isEmpty", "()Z", ACC_PUBLIC, |vm, _, args| {
@@ -325,14 +336,33 @@ pub(crate) const ATTRIBUTES: oxjvm_vm::NativeClass = class(
     None,
 );
 
+/// `Attributes.Name` validation: 1..=70 chars, each alphanumeric ASCII, '_' or '-'.
+/// Mirrors the JDK's case-insensitive `hash(name)` checks.
+fn attributes_name_validate(vm: &mut Vm<'_>, name: &str) -> Result<(), VmError> {
+    let len = name.encode_utf16().count();
+    if len == 0 || len > 70 {
+        return Err(vm.throw_new("java/lang/IllegalArgumentException", Some(name)));
+    }
+    for c in name.chars() {
+        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err(vm.throw_new("java/lang/IllegalArgumentException", Some(name)));
+        }
+    }
+    Ok(())
+}
+
 const ATTRIBUTES_NAME_METHODS: [oxjvm_vm::NativeMethodDef; 4] = [
     method(
         "<init>",
         "(Ljava/lang/String;)V",
         ACC_PUBLIC,
         |vm, _, args| {
-            let name = string_arg(vm, args[1])?;
             let this = receiver(args);
+            if ref_arg(args, 1).is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", Some("name")));
+            }
+            let name = string_arg(vm, args[1])?;
+            attributes_name_validate(vm, &name)?;
             let class = vm.class_of(this);
             vm.set_string_field(this, class, "name", &name)?;
             void()
@@ -364,7 +394,7 @@ const ATTRIBUTES_NAME_METHODS: [oxjvm_vm::NativeMethodDef; 4] = [
             let right = vm
                 .read_string_field(other, vm.class_of(other), "name")
                 .unwrap_or_default();
-            boolean(left == right)
+            boolean(left.eq_ignore_ascii_case(&right))
         },
     ),
     method("hashCode", "()I", ACC_PUBLIC, |vm, _, args| {
@@ -373,7 +403,13 @@ const ATTRIBUTES_NAME_METHODS: [oxjvm_vm::NativeMethodDef; 4] = [
             .unwrap_or_default();
         let mut hash = 0i32;
         for unit in name.encode_utf16() {
-            hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+            // Case-insensitive: fold 'a'..'z' to upper case like the JDK.
+            let mapped = if (0x61..=0x7A).contains(&unit) {
+                unit - 0x20
+            } else {
+                unit
+            };
+            hash = hash.wrapping_mul(31).wrapping_add(i32::from(mapped));
         }
         int(hash)
     }),
