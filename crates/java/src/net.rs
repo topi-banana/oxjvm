@@ -3835,13 +3835,17 @@ fn init_url_class_loader(
     urls: ObjectRef,
     parent: ObjectRef,
 ) -> Result<(), VmError> {
+    // The JDK rejects a null URL array and any null element with NPE.
+    if urls.is_null() {
+        return Err(vm.throw_new("java/lang/NullPointerException", None));
+    }
+    let length = vm.array_length(urls)?;
+    for index in 0..length {
+        if vm.array_get(urls, index as i32)?.as_ref().is_null() {
+            return Err(vm.throw_new("java/lang/NullPointerException", None));
+        }
+    }
     let class = vm.class_of(instance);
-    let urls = if urls.is_null() {
-        let url_class = vm.resolve_class("java/net/URL")?;
-        vm.allocate_object_array(url_class, 0)?
-    } else {
-        urls
-    };
     if let Some((declaring, field)) = vm.find_field_opt(class, "urls", "[Ljava/net/URL;") {
         vm.set_instance_ref(instance, declaring, field, urls);
     }
@@ -4003,7 +4007,7 @@ fn url_class_loader_load_class(
     url_class_loader_find_class(vm, this, &name)
 }
 
-const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
+const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
     method("<init>", "([Ljava/net/URL;)V", ACC_PUBLIC, |vm, _, args| {
         let parent = crate::lang::system_class_loader(vm)?;
         init_url_class_loader(vm, receiver(args), ref_arg(args, 1), parent)?;
@@ -4014,6 +4018,17 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
         "([Ljava/net/URL;Ljava/lang/ClassLoader;)V",
         ACC_PUBLIC,
         |vm, _, args| {
+            init_url_class_loader(vm, receiver(args), ref_arg(args, 1), ref_arg(args, 2))?;
+            void()
+        },
+    ),
+    method(
+        "<init>",
+        "([Ljava/net/URL;Ljava/lang/ClassLoader;Ljava/net/URLStreamHandlerFactory;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            // The factory is only consulted for unknown protocols; validate the
+            // URLs and parent like the two-argument constructor.
             init_url_class_loader(vm, receiver(args), ref_arg(args, 1), ref_arg(args, 2))?;
             void()
         },
