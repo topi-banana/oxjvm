@@ -1263,6 +1263,29 @@ pub(crate) const INPUT_STREAM: oxjvm_vm::NativeClass = class(
     None,
 );
 
+/// A `ByteArrayInputStream` obtained from `ZipFile.getInputStream` stays tied to
+/// that ZipFile: reading it after the ZipFile is closed raises IOException, the
+/// JDK's long-standing behavior.  Plain streams have a null `zipFile`.
+fn zip_stream_ensure_open(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    let zip_file = vm
+        .read_ref_field(
+            this,
+            vm.class_of(this),
+            "zipFile",
+            "Ljava/util/zip/ZipFile;",
+        )
+        .unwrap_or(ObjectRef::NULL);
+    if !zip_file.is_null() {
+        let closed = vm
+            .read_instance_int_named(zip_file, vm.class_of(zip_file), "closed", "I")
+            .unwrap_or(0);
+        if closed != 0 {
+            return Err(vm.throw_new("java/io/IOException", Some("Stream closed")));
+        }
+    }
+    Ok(())
+}
+
 const BYTE_ARRAY_INPUT_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
     method("<init>", "([B)V", ACC_PUBLIC, byte_array_input_init),
     method("<init>", "([BII)V", ACC_PUBLIC, |vm, _, args| {
@@ -1287,17 +1310,17 @@ const BYTE_ARRAY_INPUT_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
         vm.set_instance_int(this, declaring, field, offset);
         void()
     }),
-    method(
-        "read",
-        "()I",
-        ACC_PUBLIC,
-        |vm, _, args| match crate::lang::read_input_byte(vm, receiver(args))? {
+    method("read", "()I", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        zip_stream_ensure_open(vm, this)?;
+        match crate::lang::read_input_byte(vm, this)? {
             None => int(-1),
             Some(byte) => int(byte),
-        },
-    ),
+        }
+    }),
     method("read", "([BII)I", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
+        zip_stream_ensure_open(vm, this)?;
         let target = ref_arg(args, 1);
         let offset = int_arg(args, 2);
         let count = int_arg(args, 3);
@@ -1979,6 +2002,7 @@ pub(crate) const BYTE_ARRAY_INPUT_STREAM: oxjvm_vm::NativeClass = class(
         field("pos", "I", ACC_PROTECTED, None),
         field("count", "I", ACC_PROTECTED, None),
         field("mark", "I", ACC_PROTECTED, None),
+        field("zipFile", "Ljava/util/zip/ZipFile;", ACC_PRIVATE, None),
     ],
     &BYTE_ARRAY_INPUT_METHODS,
     None,

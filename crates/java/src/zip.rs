@@ -1355,7 +1355,18 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
             }
             let name = read_string_field(vm, entry, "name").unwrap_or_default();
             let data = zip_file_read(vm, this, &name)?;
-            zip_file_input_stream(vm, &data)
+            let stream = match zip_file_input_stream(vm, &data)? {
+                Value::Ref(stream) => stream,
+                _ => return Err(VmError::internal("ZipFile.getInputStream stream missing")),
+            };
+            // Tie the stream to this ZipFile so reading after close raises IOException.
+            let stream_class = vm.class_of(stream);
+            if let Some((declaring, field)) =
+                vm.find_field_opt(stream_class, "zipFile", "Ljava/util/zip/ZipFile;")
+            {
+                vm.set_instance_ref(stream, declaring, field, this);
+            }
+            object(stream)
         },
     ),
     method(
