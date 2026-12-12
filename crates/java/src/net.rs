@@ -3863,7 +3863,147 @@ fn new_url_class_loader_value(
     object(instance)
 }
 
-const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 8] = [
+/// The `Class-Path` main attribute of a jar's manifest, if present.  Only the
+/// main section (before the first blank line) is considered; continuation lines
+/// (a leading space) append to the value.
+fn jar_class_path(bytes: &[u8]) -> Option<String> {
+    let archive = oxjvm_platform::zip::ZipArchive::new(bytes).ok()?;
+    let manifest = archive.read("META-INF/MANIFEST.MF").ok()??;
+    let text = String::from_utf8_lossy(&manifest);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut value: Option<String> = None;
+    let mut in_class_path = false;
+    for line in normalized.split('\n') {
+        if line.is_empty() {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix(' ') {
+            if in_class_path {
+                if let Some(v) = value.as_mut() {
+                    v.push_str(rest);
+                }
+            }
+            continue;
+        }
+        match line.split_once(':') {
+            Some((key, val)) if key.eq_ignore_ascii_case("Class-Path") => {
+                value = Some(String::from(val.trim_start()));
+                in_class_path = true;
+            }
+            _ => in_class_path = false,
+        }
+    }
+    value
+}
+
+/// Resolve a `Class-Path` entry relative to the referring jar's directory.
+fn resolve_class_path_entry(parent: &str, entry: &str) -> String {
+    if entry.starts_with('/') {
+        return String::from(entry);
+    }
+    let base = parent.trim_end_matches('/');
+    let joined = alloc::format!("{base}/{entry}");
+    // Normalise "." and ".." segments so relative entries resolve correctly.
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    alloc::format!("/{}", parts.join("/"))
+}
+
+/// Load a class from the loader's `file:` URL jars (or directories), defining
+/// it from the member's bytecode.  Mirrors `URLClassLoader.findClass`, following
+/// each jar's manifest `Class-Path` to search referenced jars as the JDK does.
+fn url_class_loader_find_class(
+    vm: &mut Vm<'_>,
+    this: ObjectRef,
+    name: &str,
+) -> Result<Value, VmError> {
+    let internal = name.replace('.', "/");
+    let resource = alloc::format!("{internal}.class");
+    let urls = vm
+        .read_ref_field(this, vm.class_of(this), "urls", "[Ljava/net/URL;")
+        .unwrap_or(ObjectRef::NULL);
+    // Seed the search with the file: URL paths.
+    let mut queue: Vec<String> = Vec::new();
+    if !urls.is_null() {
+        let length = vm.array_length(urls)?;
+        for index in 0..length {
+            let url = vm.array_get(urls, index as i32)?.as_ref();
+            if url.is_null() {
+                continue;
+            }
+            let text = url_text(vm, url);
+            let parts = url_parts(&text);
+            if parts.protocol.eq_ignore_ascii_case("file") && !parts.path.is_empty() {
+                queue.push(String::from(parts.path));
+            }
+        }
+    }
+    // Expand manifest Class-Path references (breadth-first, deduplicated).
+    let mut search: Vec<String> = Vec::new();
+    while let Some(path) = queue.first().cloned() {
+        queue.remove(0);
+        if search.contains(&path) {
+            continue;
+        }
+        search.push(path.clone());
+        if let Some(bytes) = vm.host.filesystem().and_then(|fs| fs.read(&path)) {
+            if let Some(class_path) = jar_class_path(&bytes) {
+                let parent = match path.rfind('/') {
+                    Some(index) => &path[..index],
+                    None => "",
+                };
+                for entry in class_path.split_whitespace() {
+                    queue.push(resolve_class_path_entry(parent, entry));
+                }
+            }
+        }
+    }
+    for path in &search {
+        let Some(bytes) = vm.host.filesystem().and_then(|fs| fs.read(path)) else {
+            continue;
+        };
+        // A jar/zip archive: read the class member from the central directory.
+        if let Ok(archive) = oxjvm_platform::zip::ZipArchive::new(&bytes) {
+            if let Ok(Some(class_bytes)) = archive.read(&resource) {
+                let class = vm.define_class(&internal, &class_bytes)?;
+                return object(vm.class_object(class)?);
+            }
+        }
+        // A directory URL: the class file sits directly beneath it.
+        let candidate = alloc::format!("{}/{}", path.trim_end_matches('/'), resource);
+        if let Some(class_bytes) = vm.host.filesystem().and_then(|fs| fs.read(&candidate)) {
+            let class = vm.define_class(&internal, &class_bytes)?;
+            return object(vm.class_object(class)?);
+        }
+    }
+    Err(vm.throw_new("java/lang/ClassNotFoundException", Some(name)))
+}
+
+/// `URLClassLoader.loadClass`: resolve an already-known class first, then fall
+/// back to loading from the URL jars via `findClass`.
+fn url_class_loader_load_class(
+    vm: &mut Vm<'_>,
+    _c: oxjvm_vm::NativeContext,
+    args: &[Value],
+) -> Result<Value, VmError> {
+    let this = receiver(args);
+    let name = string_arg(vm, args[1])?;
+    let internal = name.replace('.', "/");
+    if let Ok(class) = vm.resolve_class(&internal) {
+        return object(vm.class_object(class)?);
+    }
+    url_class_loader_find_class(vm, this, &name)
+}
+
+const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 10] = [
     method("<init>", "([Ljava/net/URL;)V", ACC_PUBLIC, |vm, _, args| {
         let parent = crate::lang::system_class_loader(vm)?;
         init_url_class_loader(vm, receiver(args), ref_arg(args, 1), parent)?;
@@ -3937,6 +4077,21 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 8] = [
             vm.set_instance_ref(this, declaring, field, array);
             void()
         },
+    ),
+    method(
+        "findClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        ACC_PROTECTED,
+        |vm, _, args| {
+            let name = string_arg(vm, args[1])?;
+            url_class_loader_find_class(vm, receiver(args), &name)
+        },
+    ),
+    method(
+        "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        ACC_PUBLIC,
+        url_class_loader_load_class,
     ),
 ];
 
