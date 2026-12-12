@@ -65,7 +65,7 @@ fn attributes_text(vm: &Vm<'_>, attributes: ObjectRef) -> Vec<(String, String)> 
     pairs
 }
 
-const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
+const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         let attributes = receiver(args);
         let map = crate::util::hash_map_new(vm)?;
@@ -318,6 +318,31 @@ const ATTRIBUTES_METHODS: [oxjvm_vm::NativeMethodDef; 20] = [
                 attributes_put(vm, copy, key, value)?;
             }
             object(copy)
+        },
+    ),
+    method(
+        "forEach",
+        "(Ljava/util/function/BiConsumer;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let action = ref_arg(args, 1);
+            if action.is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let map = attributes_map(vm, receiver(args));
+            for (key, value) in crate::util::hash_map_pairs(vm, map) {
+                let (class, method) = vm.resolve_virtual_method(
+                    action,
+                    "accept",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)V",
+                )?;
+                vm.invoke_method(
+                    class,
+                    method,
+                    vec![Value::Ref(action), Value::Ref(key), Value::Ref(value)],
+                )?;
+            }
+            void()
         },
     ),
     method("equals", "(Ljava/lang/Object;)Z", ACC_PUBLIC, |_, _, _| {
@@ -661,28 +686,46 @@ fn manifest_read(vm: &mut Vm<'_>, manifest: ObjectRef, input: ObjectRef) -> Resu
     let main = manifest_main(vm, manifest);
     let entries = manifest_entries(vm, manifest);
     let mut current = main;
-    let mut section_name: Option<String> = None;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            if let Some(name) = section_name.take() {
-                let key = vm.make_string(&name)?;
-                let attributes = new_attributes(vm)?;
-                crate::util::hash_map_insert(vm, entries, key, attributes)?;
-                current = attributes;
+    // The last attribute put, so a continuation line (leading space) can append
+    // to its value.  `last_value` holds the value accumulated so far.
+    let mut last_key: Option<ObjectRef> = None;
+    let mut last_value = String::new();
+    // Normalise CRLF and lone CR to LF so all three line endings parse alike.
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    for line in normalized.split('\n') {
+        if let Some(rest) = line.strip_prefix(' ') {
+            if let Some(key) = last_key {
+                last_value.push_str(rest);
+                let value = vm.make_string(&last_value)?;
+                attributes_put(vm, current, key, value)?;
             }
             continue;
         }
+        if line.trim().is_empty() {
+            last_key = None;
+            last_value.clear();
+            continue;
+        }
         let Some((key, value)) = line.split_once(':') else {
+            last_key = None;
             continue;
         };
         let value = value.trim_start();
         if key == "Name" {
-            section_name = Some(value.to_string());
+            // "Name:" begins an individual section immediately.
+            let attributes = new_attributes(vm)?;
+            let name = vm.make_string(value)?;
+            crate::util::hash_map_insert(vm, entries, name, attributes)?;
+            current = attributes;
+            last_key = None;
+            last_value.clear();
         } else {
             let key = vm.make_string(key)?;
             let key = attribute_key(vm, key)?;
+            last_value = value.to_string();
             let value = vm.make_string(value)?;
             attributes_put(vm, current, key, value)?;
+            last_key = Some(key);
         }
     }
     void()
