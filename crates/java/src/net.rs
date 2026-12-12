@@ -3947,6 +3947,14 @@ fn url_class_loader_find_class(
             let parts = url_parts(&text);
             if parts.protocol.eq_ignore_ascii_case("file") && !parts.path.is_empty() {
                 queue.push(String::from(parts.path));
+            } else if parts.protocol.eq_ignore_ascii_case("jar") {
+                // jar:file:<path>!/... names a member of a nested file: jar.
+                let nested = parts.path.split("!/").next().unwrap_or(parts.path);
+                if let Some(file_path) = nested.strip_prefix("file:") {
+                    if !file_path.is_empty() {
+                        queue.push(String::from(file_path));
+                    }
+                }
             }
         }
     }
@@ -4064,13 +4072,29 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
         ACC_PUBLIC | ACC_STATIC,
         |vm, _, args| new_url_class_loader_value(vm, ref_arg(args, 0), ref_arg(args, 1)),
     ),
-    method("close", "()V", ACC_PUBLIC, |_, _, _| void()),
+    method("close", "()V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        let class = vm.class_of(this);
+        if let Some((declaring, field)) = vm.find_field_opt(class, "closed", "I") {
+            vm.set_instance_int(this, declaring, field, 1);
+        }
+        void()
+    }),
     method(
         "addURL",
         "(Ljava/net/URL;)V",
         ACC_PROTECTED,
         |vm, _, args| {
             let this = receiver(args);
+            // A closed loader ignores addURL.
+            let cls = vm.class_of(this);
+            if vm
+                .read_instance_int_named(this, cls, "closed", "I")
+                .unwrap_or(0)
+                != 0
+            {
+                return void();
+            }
             let url = ref_arg(args, 1);
             // The JDK ignores a null URL and a URL already present in the search.
             if url.is_null() {
@@ -4126,7 +4150,10 @@ pub(crate) const URL_CLASS_LOADER: oxjvm_vm::NativeClass = class(
     Some("java/lang/ClassLoader"),
     &[],
     ACC_PUBLIC,
-    &[field("urls", "[Ljava/net/URL;", ACC_PRIVATE, None)],
+    &[
+        field("urls", "[Ljava/net/URL;", ACC_PRIVATE, None),
+        field("closed", "I", ACC_PRIVATE, None),
+    ],
     &URL_CLASS_LOADER_METHODS,
     None,
 );
