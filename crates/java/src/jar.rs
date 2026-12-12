@@ -973,9 +973,13 @@ fn jar_file_entry_name(vm: &Vm<'_>, entry: ObjectRef) -> String {
         .unwrap_or_default()
 }
 
-const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 6] = [
+const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 7] = [
     method("<init>", "(Ljava/io/File;)V", ACC_PUBLIC, |vm, _, args| {
-        let path = crate::file::file_path(vm, ref_arg(args, 1));
+        let file = ref_arg(args, 1);
+        if file.is_null() {
+            return Err(vm.throw_new("java/lang/NullPointerException", None));
+        }
+        let path = crate::file::file_path(vm, file);
         crate::zip::zip_file_init(vm, receiver(args), &path)
     }),
     method(
@@ -983,19 +987,42 @@ const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 6] = [
         "(Ljava/lang/String;)V",
         ACC_PUBLIC,
         |vm, _, args| {
+            if ref_arg(args, 1).is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
             let path = string_arg(vm, args[1])?;
             crate::zip::zip_file_init(vm, receiver(args), &path)
         },
     ),
     method("<init>", "(Ljava/io/File;Z)V", ACC_PUBLIC, |vm, _, args| {
-        let path = crate::file::file_path(vm, ref_arg(args, 1));
+        let file = ref_arg(args, 1);
+        if file.is_null() {
+            return Err(vm.throw_new("java/lang/NullPointerException", None));
+        }
+        let path = crate::file::file_path(vm, file);
         crate::zip::zip_file_init(vm, receiver(args), &path)
     }),
+    method(
+        "<init>",
+        "(Ljava/io/File;ZI)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let file = ref_arg(args, 1);
+            if file.is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let path = crate::file::file_path(vm, file);
+            crate::zip::zip_file_init(vm, receiver(args), &path)
+        },
+    ),
     method(
         "<init>",
         "(Ljava/lang/String;Z)V",
         ACC_PUBLIC,
         |vm, _, args| {
+            if ref_arg(args, 1).is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
             let path = string_arg(vm, args[1])?;
             crate::zip::zip_file_init(vm, receiver(args), &path)
         },
