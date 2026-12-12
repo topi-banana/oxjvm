@@ -1033,6 +1033,7 @@ const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 7] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            crate::zip::zip_file_ensure_open(vm, this)?;
             let name = vm.string_or_empty(ref_arg(args, 1));
             for entry in jar_file_entries(vm, this) {
                 if jar_file_entry_name(vm, entry) == name {
@@ -1059,6 +1060,7 @@ const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 7] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            crate::zip::zip_file_ensure_open(vm, this)?;
             let has_manifest = jar_file_entries(vm, this)
                 .iter()
                 .any(|entry| jar_file_entry_name(vm, *entry) == "META-INF/MANIFEST.MF");

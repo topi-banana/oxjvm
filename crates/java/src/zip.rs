@@ -1252,6 +1252,15 @@ fn zip_file_entries(vm: &Vm<'_>, this: ObjectRef) -> ObjectRef {
         .unwrap_or(ObjectRef::NULL)
 }
 
+/// Throw `IllegalStateException` if the ZipFile (or JarFile) has been closed,
+/// the way the JDK's `ensureOpen` guard does before any access.
+pub(crate) fn zip_file_ensure_open(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    if read_int_field(vm, this, "closed") != 0 {
+        return Err(vm.throw_new("java/lang/IllegalStateException", Some("ZipFile closed")));
+    }
+    Ok(())
+}
+
 fn zip_file_bytes(vm: &mut Vm<'_>, this: ObjectRef) -> Result<Vec<u8>, VmError> {
     let raw = vm
         .read_ref_field(this, vm.class_of(this), "bytes", "[B")
@@ -1322,6 +1331,7 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            zip_file_ensure_open(vm, this)?;
             let name = vm.string_or_empty(ref_arg(args, 1));
             let list = zip_file_entries(vm, this);
             for entry in crate::util::array_list_elements(vm, list) {
@@ -1338,6 +1348,7 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            zip_file_ensure_open(vm, this)?;
             let entry = ref_arg(args, 1);
             if entry.is_null() {
                 return Err(vm.throw_new("java/lang/NullPointerException", None));
@@ -1353,13 +1364,25 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            zip_file_ensure_open(vm, this)?;
             let list = zip_file_entries(vm, this);
             let elements = crate::util::array_list_elements(vm, list);
-            object(crate::util::new_enumeration(vm, &elements)?)
+            let enumeration = crate::util::new_enumeration(vm, &elements)?;
+            // The enumeration stays tied to this ZipFile: accessing it after the
+            // ZipFile is closed raises IllegalStateException, as the JDK does.
+            let enum_class = vm.class_of(enumeration);
+            if let Some((declaring, field)) =
+                vm.find_field_opt(enum_class, "zipFile", "Ljava/util/zip/ZipFile;")
+            {
+                vm.set_instance_ref(enumeration, declaring, field, this);
+            }
+            object(enumeration)
         },
     ),
     method("size", "()I", ACC_PUBLIC, |vm, _, args| {
-        let list = zip_file_entries(vm, receiver(args));
+        let this = receiver(args);
+        zip_file_ensure_open(vm, this)?;
+        let list = zip_file_entries(vm, this);
         int(crate::util::array_list_elements(vm, list).len() as i32)
     }),
     method(
@@ -1374,7 +1397,11 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
             )
         },
     ),
-    method("close", "()V", ACC_PUBLIC, |_, _, _| void()),
+    method("close", "()V", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        write_int_field_named(vm, this, "closed", 1);
+        void()
+    }),
     method(
         "getComment",
         "()Ljava/lang/String;",
@@ -1404,6 +1431,7 @@ pub(crate) const ZIP_FILE: oxjvm_vm::NativeClass = class(
         field("entries", "Ljava/util/List;", ACC_PRIVATE, None),
         field("bytes", "[B", ACC_PRIVATE, None),
         field("comment", "Ljava/lang/String;", ACC_PRIVATE, None),
+        field("closed", "I", ACC_PRIVATE, None),
     ],
     &ZIP_FILE_METHODS,
     None,

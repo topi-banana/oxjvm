@@ -16693,9 +16693,28 @@ pub(crate) const ENUMERATION: oxjvm_vm::NativeClass = class(
     None,
 );
 
+/// An enumeration tied to a `ZipFile` (via its `zipFile` field) must raise
+/// `IllegalStateException` once that ZipFile is closed.  Plain enumerations have
+/// a null `zipFile` and are unaffected.
+fn enumeration_ensure_open(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(), VmError> {
+    let zip_file = vm
+        .read_ref_field(
+            this,
+            vm.class_of(this),
+            "zipFile",
+            "Ljava/util/zip/ZipFile;",
+        )
+        .unwrap_or(ObjectRef::NULL);
+    if !zip_file.is_null() {
+        crate::zip::zip_file_ensure_open(vm, zip_file)?;
+    }
+    Ok(())
+}
+
 const OJVM_ENUMERATION_METHODS: [oxjvm_vm::NativeMethodDef; 2] = [
     method("hasMoreElements", "()Z", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
+        enumeration_ensure_open(vm, this)?;
         let elements = vm
             .read_ref_field(this, vm.class_of(this), "elements", "[Ljava/lang/Object;")
             .map_or(0, |array| vm.array_length(array).unwrap_or(0));
@@ -16707,6 +16726,7 @@ const OJVM_ENUMERATION_METHODS: [oxjvm_vm::NativeMethodDef; 2] = [
         ACC_PUBLIC,
         |vm, _, args| {
             let this = receiver(args);
+            enumeration_ensure_open(vm, this)?;
             let array = vm
                 .read_ref_field(this, vm.class_of(this), "elements", "[Ljava/lang/Object;")
                 .unwrap_or(ObjectRef::NULL);
@@ -16981,6 +17001,7 @@ pub(crate) const OJVM_ENUMERATION: oxjvm_vm::NativeClass = class(
     &[
         field("elements", "[Ljava/lang/Object;", ACC_PRIVATE, None),
         field("cursor", "I", ACC_PRIVATE, None),
+        field("zipFile", "Ljava/util/zip/ZipFile;", ACC_PRIVATE, None),
     ],
     &OJVM_ENUMERATION_METHODS,
     None,
