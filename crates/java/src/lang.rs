@@ -11313,7 +11313,7 @@ const CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 14] = [
 ];
 
 /// The URL of the first class-path resource with this name, or null.
-fn first_resource_url(vm: &mut Vm<'_>, resource: &str) -> Result<ObjectRef, VmError> {
+pub(crate) fn first_resource_url(vm: &mut Vm<'_>, resource: &str) -> Result<ObjectRef, VmError> {
     if let Some(hit) = vm.host.find_resources(resource).first() {
         return crate::net::new_url(vm, &hit.url);
     }
@@ -11336,7 +11336,7 @@ fn jrt_class_resource(vm: &mut Vm<'_>, resource: &str) -> Option<String> {
 }
 
 /// Every class-path resource with this name, as `URL`s in class-path order.
-fn resource_urls(vm: &mut Vm<'_>, resource: &str) -> Result<Vec<ObjectRef>, VmError> {
+pub(crate) fn resource_urls(vm: &mut Vm<'_>, resource: &str) -> Result<Vec<ObjectRef>, VmError> {
     let hits = vm.host.find_resources(resource);
     let mut urls = Vec::with_capacity(hits.len());
     for hit in hits {

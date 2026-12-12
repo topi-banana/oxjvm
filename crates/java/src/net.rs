@@ -4038,6 +4038,40 @@ fn url_class_loader_resource_urls(
     Ok(urls)
 }
 
+/// The bytes of the first URL-jar/directory member named `resource`, or `None`
+/// when absent (or the loader is closed).  Mirrors the search `findResource`
+/// performs, but yields the content for `getResourceAsStream`.
+fn url_class_loader_resource_bytes(
+    vm: &mut Vm<'_>,
+    this: ObjectRef,
+    resource: &str,
+) -> Result<Option<Vec<u8>>, VmError> {
+    let cls = vm.class_of(this);
+    if vm
+        .read_instance_int_named(this, cls, "closed", "I")
+        .unwrap_or(0)
+        != 0
+    {
+        return Ok(None);
+    }
+    let resource = resource.trim_start_matches('/');
+    for path in url_class_loader_search_paths(vm, this)? {
+        let Some(bytes) = vm.host.filesystem().and_then(|fs| fs.read(&path)) else {
+            continue;
+        };
+        if let Ok(archive) = oxjvm_platform::zip::ZipArchive::new(&bytes) {
+            if let Ok(Some(data)) = archive.read(resource) {
+                return Ok(Some(data));
+            }
+        }
+        let candidate = alloc::format!("{}/{}", path.trim_end_matches('/'), resource);
+        if let Some(data) = vm.host.filesystem().and_then(|fs| fs.read(&candidate)) {
+            return Ok(Some(data));
+        }
+    }
+    Ok(None)
+}
+
 /// Load a class from the loader's `file:` URL jars (or directories), defining
 /// it from the member's bytecode.  Mirrors `URLClassLoader.findClass`, following
 /// each jar's manifest `Class-Path` to search referenced jars as the JDK does.
@@ -4085,7 +4119,7 @@ fn url_class_loader_load_class(
     url_class_loader_find_class(vm, this, &name)
 }
 
-const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 13] = [
+const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 16] = [
     method("<init>", "([Ljava/net/URL;)V", ACC_PUBLIC, |vm, _, args| {
         let parent = crate::lang::system_class_loader(vm)?;
         init_url_class_loader(vm, receiver(args), ref_arg(args, 1), parent)?;
@@ -4231,6 +4265,45 @@ const URL_CLASS_LOADER_METHODS: [oxjvm_vm::NativeMethodDef; 13] = [
             let name = string_arg(vm, args[1])?;
             let urls = url_class_loader_resource_urls(vm, receiver(args), &name)?;
             object(crate::util::new_enumeration(vm, &urls)?)
+        },
+    ),
+    method(
+        "getResource",
+        "(Ljava/lang/String;)Ljava/net/URL;",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let name = string_arg(vm, args[1])?;
+            let this = receiver(args);
+            let urls = url_class_loader_resource_urls(vm, this, &name)?;
+            if let Some(url) = urls.first() {
+                return object(*url);
+            }
+            object(crate::lang::first_resource_url(vm, &name)?)
+        },
+    ),
+    method(
+        "getResources",
+        "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let name = string_arg(vm, args[1])?;
+            let this = receiver(args);
+            let mut urls = crate::lang::resource_urls(vm, &name)?;
+            urls.extend(url_class_loader_resource_urls(vm, this, &name)?);
+            object(crate::util::new_enumeration(vm, &urls)?)
+        },
+    ),
+    method(
+        "getResourceAsStream",
+        "(Ljava/lang/String;)Ljava/io/InputStream;",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let name = string_arg(vm, args[1])?;
+            let this = receiver(args);
+            if let Some(data) = url_class_loader_resource_bytes(vm, this, &name)? {
+                return crate::zip::zip_file_input_stream(vm, &data);
+            }
+            crate::lang::resource_as_stream(vm, &name)
         },
     ),
 ];
