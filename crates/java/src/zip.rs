@@ -382,6 +382,13 @@ const ZIP_OUTPUT_STREAM_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
             if entry.is_null() {
                 return Err(vm.throw_new("java/lang/NullPointerException", None));
             }
+            // Close the previous entry first (flush its data and record it), like
+            // the JDK's putNextEntry, so its buffered bytes are not discarded.
+            if let Some(prev) = read_ref_field(vm, this, "entry", "Ljava/util/zip/ZipEntry;") {
+                if !prev.is_null() {
+                    zip_close_entry(vm, this)?;
+                }
+            }
             let buffer = new_instance(vm, "java/io/ByteArrayOutputStream")?;
             write_ref_field(
                 vm,
