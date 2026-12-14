@@ -2616,25 +2616,21 @@ fn char_array(vm: &mut Vm<'_>, reference: ObjectRef) -> Result<Vec<u16>, VmError
     }
 }
 
-fn string_lines(
-    vm: &mut Vm<'_>,
-    _c: oxjvm_vm::NativeContext,
-    args: &[Value],
-) -> Result<Value, VmError> {
-    let text = vm.string_or_empty(receiver(args));
+/// Split text into lines on `\n`, `\r`, or `\r\n`, matching
+/// `BufferedReader.readLine` and `String.lines`. A trailing terminator does not
+/// produce a final empty line.
+pub(crate) fn split_lines(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
-    let mut lines: Vec<ObjectRef> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut i = 0usize;
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {
-            lines.push(vm.make_string(&current)?);
-            current.clear();
+            lines.push(core::mem::take(&mut current));
             i += 1;
         } else if c == '\r' {
-            lines.push(vm.make_string(&current)?);
-            current.clear();
+            lines.push(core::mem::take(&mut current));
             if i + 1 < chars.len() && chars[i + 1] == '\n' {
                 i += 2;
             } else {
@@ -2646,7 +2642,20 @@ fn string_lines(
         }
     }
     if !current.is_empty() {
-        lines.push(vm.make_string(&current)?);
+        lines.push(current);
+    }
+    lines
+}
+
+fn string_lines(
+    vm: &mut Vm<'_>,
+    _c: oxjvm_vm::NativeContext,
+    args: &[Value],
+) -> Result<Value, VmError> {
+    let text = vm.string_or_empty(receiver(args));
+    let mut lines: Vec<ObjectRef> = Vec::new();
+    for line in split_lines(&text) {
+        lines.push(vm.make_string(&line)?);
     }
     object(crate::stream::stream_from(vm, lines)?)
 }

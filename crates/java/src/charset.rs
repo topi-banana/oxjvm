@@ -353,6 +353,15 @@ fn charset_for_name(vm: &mut Vm<'_>, name: &str) -> Result<ObjectRef, VmError> {
     }
 }
 
+/// Resolve a charset by name with the same syntax validation `Charset.forName`
+/// performs. Callers handle a null name per their own contract before calling.
+pub(crate) fn require_for_name(vm: &mut Vm<'_>, name: &str) -> Result<ObjectRef, VmError> {
+    if !legal_charset_name(name) {
+        return Err(vm.throw_new("java/nio/charset/IllegalCharsetNameException", Some(name)));
+    }
+    charset_for_name(vm, name)
+}
+
 fn charset_clinit(vm: &mut Vm<'_>) -> Result<(), VmError> {
     let charset_class = vm.resolve_class("java/nio/charset/Charset")?;
     let map_class = vm.resolve_class("java/util/HashMap")?;

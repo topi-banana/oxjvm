@@ -1615,6 +1615,8 @@ fn inflater_do_inflate(
     };
     match oxjvm_platform::inflate::inflate(raw, 1 << 28) {
         Ok(decoded) => {
+            let adler = adler32_step(read_long_field(vm, this, "adler") as u32, &decoded);
+            write_long_field(vm, this, "adler", i64::from(adler));
             write_buf_field(vm, this, "pending", &decoded)?;
             write_int_field_named(vm, this, "pendingPos", 0);
             write_int_field_named(vm, this, "finished", 1);
@@ -1633,13 +1635,15 @@ fn inflater_do_inflate(
     }
 }
 
-const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
+const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         write_int_field_named(vm, receiver(args), "nowrap", 0);
+        write_long_field(vm, receiver(args), "adler", 1);
         void()
     }),
     method("<init>", "(Z)V", ACC_PUBLIC, |vm, _, args| {
         write_int_field_named(vm, receiver(args), "nowrap", crate::int_arg(args, 1));
+        write_long_field(vm, receiver(args), "adler", 1);
         void()
     }),
     method("setInput", "([B)V", ACC_PUBLIC, |vm, _, args| {
@@ -1663,6 +1667,34 @@ const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
         write_int_field_named(vm, receiver(args), "needInput", 0);
         void()
     }),
+    method("setDictionary", "([B)V", ACC_PUBLIC, |vm, _, args| {
+        let bytes = crate::lang::array_bytes(vm, ref_arg(args, 1))?;
+        write_buf_field(vm, receiver(args), "dict", &bytes)?;
+        void()
+    }),
+    method("setDictionary", "([BII)V", ACC_PUBLIC, |vm, _, args| {
+        let bytes = crate::lang::array_bytes(vm, ref_arg(args, 1))?;
+        let off = crate::int_arg(args, 2);
+        let len = crate::int_arg(args, 3);
+        check_byte_range(vm, bytes.len(), off, len)?;
+        write_buf_field(
+            vm,
+            receiver(args),
+            "dict",
+            &bytes[off as usize..(off + len) as usize],
+        )?;
+        void()
+    }),
+    method(
+        "setDictionary",
+        "(Ljava/nio/ByteBuffer;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let bytes = checksum_buffer_bytes(vm, ref_arg(args, 1))?;
+            write_buf_field(vm, receiver(args), "dict", &bytes)?;
+            void()
+        },
+    ),
     method("inflate", "([B)I", ACC_PUBLIC, |vm, _, args| {
         let out = ref_arg(args, 1);
         let len = vm.array_length(out)? as i32;
@@ -1709,6 +1741,9 @@ const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
     method("getBytesWritten", "()J", ACC_PUBLIC, |vm, _, args| {
         long(read_long_field(vm, receiver(args), "totalOut"))
     }),
+    method("getAdler", "()I", ACC_PUBLIC, |vm, _, args| {
+        int(read_long_field(vm, receiver(args), "adler") as i32)
+    }),
     method("reset", "()V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         write_buf_field(vm, this, "buf", &[])?;
@@ -1718,6 +1753,7 @@ const INFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
         write_int_field_named(vm, this, "needInput", 0);
         write_long_field(vm, this, "totalIn", 0);
         write_long_field(vm, this, "totalOut", 0);
+        write_long_field(vm, this, "adler", 1);
         void()
     }),
     method("end", "()V", ACC_PUBLIC, |_, _, _| void()),
@@ -1743,6 +1779,8 @@ pub(crate) const INFLATER: oxjvm_vm::NativeClass = class(
         field("needInput", "I", ACC_PRIVATE, None),
         field("totalIn", "J", ACC_PRIVATE, None),
         field("totalOut", "J", ACC_PRIVATE, None),
+        field("dict", "[B", ACC_PRIVATE, None),
+        field("adler", "J", ACC_PRIVATE, None),
     ],
     &INFLATER_METHODS,
     None,
@@ -1803,7 +1841,7 @@ fn deflater_do_deflate(
     int(n)
 }
 
-const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
+const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 24] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         write_int_field_named(vm, this, "level", -1);
@@ -1856,6 +1894,21 @@ const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
             crate::int_arg(args, 3),
         )
     }),
+    method("deflate", "([BIII)I", ACC_PUBLIC, |vm, _, args| {
+        // Stored-block deflate already emits complete blocks, so the flush mode
+        // does not change the output; validate it and delegate to the plain path.
+        let flush = crate::int_arg(args, 4);
+        if flush != 0 && flush != 2 && flush != 3 {
+            return Err(vm.throw_new("java/lang/IllegalArgumentException", None));
+        }
+        deflater_do_deflate(
+            vm,
+            receiver(args),
+            ref_arg(args, 1),
+            crate::int_arg(args, 2),
+            crate::int_arg(args, 3),
+        )
+    }),
     method("finish", "()V", ACC_PUBLIC, |vm, _, args| {
         write_int_field_named(vm, receiver(args), "finish", 1);
         void()
@@ -1878,6 +1931,16 @@ const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
         )?;
         void()
     }),
+    method(
+        "setDictionary",
+        "(Ljava/nio/ByteBuffer;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let bytes = checksum_buffer_bytes(vm, ref_arg(args, 1))?;
+            write_buf_field(vm, receiver(args), "dict", &bytes)?;
+            void()
+        },
+    ),
     method("finished", "()Z", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         crate::boolean(read_int_field(vm, this, "finished") != 0 && pending_exhausted(vm, this))
@@ -1899,6 +1962,9 @@ const DEFLATER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
     }),
     method("getBytesWritten", "()J", ACC_PUBLIC, |vm, _, args| {
         long(read_long_field(vm, receiver(args), "totalOut"))
+    }),
+    method("getAdler", "()I", ACC_PUBLIC, |vm, _, args| {
+        int(read_long_field(vm, receiver(args), "adler") as i32)
     }),
     method("setLevel", "(I)V", ACC_PUBLIC, |vm, _, args| {
         write_int_field_named(vm, receiver(args), "level", crate::int_arg(args, 1));

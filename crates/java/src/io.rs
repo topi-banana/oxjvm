@@ -2270,7 +2270,47 @@ fn reader_check_range(
     Ok(())
 }
 
-const READER_METHODS: [oxjvm_vm::NativeMethodDef; 14] = [
+/// `Reader.readAllAsString`: drain the remaining characters into a `String`.
+fn reader_read_all_as_string(vm: &mut Vm<'_>, this: ObjectRef) -> Result<ObjectRef, VmError> {
+    let buffer = vm.allocate_array_of(oxjvm_vm::ArrayComponent::Char, 8192)?;
+    let mut units: Vec<u16> = Vec::new();
+    loop {
+        let (read_class, read_method) = vm.resolve_virtual_method(this, "read", "([CII)I")?;
+        let count = vm
+            .invoke_method(
+                read_class,
+                read_method,
+                vec![
+                    Value::Ref(this),
+                    Value::Ref(buffer),
+                    Value::Int(0),
+                    Value::Int(8192),
+                ],
+            )?
+            .as_int();
+        if count < 0 {
+            break;
+        }
+        for index in 0..count {
+            units.push(vm.array_get(buffer, index)?.as_int() as u16);
+        }
+    }
+    vm.make_string_utf16(units)
+}
+
+/// `Reader.readAllLines`: drain the remaining characters and split them into
+/// lines the way `BufferedReader.readLine` / `String.lines` does (\n, \r, \r\n).
+fn reader_read_all_lines(vm: &mut Vm<'_>, this: ObjectRef) -> Result<ObjectRef, VmError> {
+    let text_ref = reader_read_all_as_string(vm, this)?;
+    let text = vm.string_or_empty(text_ref);
+    let mut lines: Vec<ObjectRef> = Vec::new();
+    for line in crate::lang::split_lines(&text) {
+        lines.push(vm.make_string(&line)?);
+    }
+    crate::util::array_list_from(vm, &lines)
+}
+
+const READER_METHODS: [oxjvm_vm::NativeMethodDef; 16] = [
     method("<init>", "()V", ACC_PUBLIC, |vm, _, args| {
         let this = receiver(args);
         let class = vm.class_of(this);
@@ -2530,6 +2570,18 @@ const READER_METHODS: [oxjvm_vm::NativeMethodDef; 14] = [
             }
             long(total)
         },
+    ),
+    method(
+        "readAllAsString",
+        "()Ljava/lang/String;",
+        ACC_PUBLIC,
+        |vm, _, args| object(reader_read_all_as_string(vm, receiver(args))?),
+    ),
+    method(
+        "readAllLines",
+        "()Ljava/util/List;",
+        ACC_PUBLIC,
+        |vm, _, args| object(reader_read_all_lines(vm, receiver(args))?),
     ),
 ];
 

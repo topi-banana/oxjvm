@@ -2291,8 +2291,8 @@ const FILES_METHODS: [oxjvm_vm::NativeMethodDef; 68] = [
             let path = path_string(vm, ref_arg(args, 0));
             let text = read_text_file(vm, &path)?;
             let mut lines = Vec::new();
-            for line in text.lines() {
-                lines.push(vm.make_string(line)?);
+            for line in crate::lang::split_lines(&text) {
+                lines.push(vm.make_string(&line)?);
             }
             object(crate::util::array_list_from(vm, &lines)?)
         },
@@ -2349,8 +2349,8 @@ const FILES_METHODS: [oxjvm_vm::NativeMethodDef; 68] = [
             let path = path_string(vm, ref_arg(args, 0));
             let text = read_text_file(vm, &path)?;
             let mut lines = Vec::new();
-            for line in text.lines() {
-                lines.push(vm.make_string(line)?);
+            for line in crate::lang::split_lines(&text) {
+                lines.push(vm.make_string(&line)?);
             }
             object(crate::util::array_list_from(vm, &lines)?)
         },
@@ -2363,8 +2363,8 @@ const FILES_METHODS: [oxjvm_vm::NativeMethodDef; 68] = [
             let path = path_string(vm, ref_arg(args, 0));
             let text = read_text_file(vm, &path)?;
             let mut lines = Vec::new();
-            for line in text.lines() {
-                lines.push(vm.make_string(line)?);
+            for line in crate::lang::split_lines(&text) {
+                lines.push(vm.make_string(&line)?);
             }
             object(crate::stream::stream_from(vm, lines)?)
         },
@@ -2702,8 +2702,8 @@ const FILES_METHODS: [oxjvm_vm::NativeMethodDef; 68] = [
             let path = path_string(vm, ref_arg(args, 0));
             let text = read_text_file(vm, &path)?;
             let mut lines = Vec::new();
-            for line in text.lines() {
-                lines.push(vm.make_string(line)?);
+            for line in crate::lang::split_lines(&text) {
+                lines.push(vm.make_string(&line)?);
             }
             object(crate::stream::stream_from(vm, lines)?)
         },

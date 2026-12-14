@@ -29789,7 +29789,22 @@ pub(crate) const SIMPLE_TIME_ZONE: oxjvm_vm::NativeClass = class(
 // Scanner (string sources)
 // -------------------------------------------------------------------------------------------
 
-const SCANNER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
+/// Initialize a `Scanner` from a file path, throwing `FileNotFoundException`
+/// when the file cannot be read, as the JDK's file-backed constructors do.
+fn scanner_init_from_path(vm: &mut Vm<'_>, this: ObjectRef, path: &str) -> Result<Value, VmError> {
+    let bytes = match vm.host.filesystem().and_then(|fs| fs.read(path)) {
+        Some(bytes) => bytes,
+        None => return Err(vm.throw_new("java/io/FileNotFoundException", Some(path))),
+    };
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    let class = vm.class_of(this);
+    let (declaring, field) = vm.find_field(class, "input", "Ljava/lang/String;")?;
+    let value = vm.make_string(&content)?;
+    vm.set_instance_ref(this, declaring, field, value);
+    void()
+}
+
+const SCANNER_METHODS: [oxjvm_vm::NativeMethodDef; 21] = [
     method(
         "<init>",
         "(Ljava/lang/String;)V",
@@ -29818,6 +29833,60 @@ const SCANNER_METHODS: [oxjvm_vm::NativeMethodDef; 17] = [
         vm.set_instance_ref(this, declaring, field, value);
         void()
     }),
+    method(
+        "<init>",
+        "(Ljava/io/File;Ljava/lang/String;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let charset_name = ref_arg(args, 2);
+            if charset_name.is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let name = vm.string_or_empty(charset_name);
+            crate::charset::require_for_name(vm, &name)?;
+            let path = crate::file::file_path(vm, ref_arg(args, 1));
+            scanner_init_from_path(vm, receiver(args), &path)
+        },
+    ),
+    method(
+        "<init>",
+        "(Ljava/io/File;Ljava/nio/charset/Charset;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            if ref_arg(args, 2).is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let path = crate::file::file_path(vm, ref_arg(args, 1));
+            scanner_init_from_path(vm, receiver(args), &path)
+        },
+    ),
+    method(
+        "<init>",
+        "(Ljava/nio/file/Path;Ljava/lang/String;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let charset_name = ref_arg(args, 2);
+            if charset_name.is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let name = vm.string_or_empty(charset_name);
+            crate::charset::require_for_name(vm, &name)?;
+            let path = crate::nio::path_string(vm, ref_arg(args, 1));
+            scanner_init_from_path(vm, receiver(args), &path)
+        },
+    ),
+    method(
+        "<init>",
+        "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)V",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            if ref_arg(args, 2).is_null() {
+                return Err(vm.throw_new("java/lang/NullPointerException", None));
+            }
+            let path = crate::nio::path_string(vm, ref_arg(args, 1));
+            scanner_init_from_path(vm, receiver(args), &path)
+        },
+    ),
     method(
         "findInLine",
         "(Ljava/lang/String;)Ljava/lang/String;",
