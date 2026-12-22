@@ -973,7 +973,7 @@ fn jar_file_entry_name(vm: &Vm<'_>, entry: ObjectRef) -> String {
         .unwrap_or_default()
 }
 
-const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 7] = [
+const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 9] = [
     method("<init>", "(Ljava/io/File;)V", ACC_PUBLIC, |vm, _, args| {
         let file = ref_arg(args, 1);
         if file.is_null() {
@@ -1082,6 +1082,52 @@ const JAR_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 7] = [
             object(manifest)
         },
     ),
+    method(
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let this = receiver(args);
+            crate::zip::zip_file_ensure_open(vm, this)?;
+            let mut elements = Vec::new();
+            for entry in jar_file_entries(vm, this) {
+                elements.push(crate::zip::zip_entry_to_jar_entry(vm, entry)?);
+            }
+            object(crate::stream::stream_from(vm, elements)?)
+        },
+    ),
+    method("isMultiRelease", "()Z", ACC_PUBLIC, |vm, _, args| {
+        let this = receiver(args);
+        crate::zip::zip_file_ensure_open(vm, this)?;
+        let (declaring, get_manifest) = vm
+            .find_method(
+                vm.class_of(this),
+                "getManifest",
+                "()Ljava/util/jar/Manifest;",
+            )
+            .ok_or_else(|| VmError::internal("JarFile.getManifest missing"))?;
+        let manifest = vm
+            .invoke_method(declaring, get_manifest, vec![Value::Ref(this)])?
+            .as_ref();
+        if manifest.is_null() {
+            return boolean(false);
+        }
+        let (class, method) = vm.resolve_virtual_method(
+            manifest,
+            "getMainAttributes",
+            "()Ljava/util/jar/Attributes;",
+        )?;
+        let attrs = vm
+            .invoke_method(class, method, vec![Value::Ref(manifest)])?
+            .as_ref();
+        let key = vm.make_string("Multi-Release")?;
+        let (class, method) =
+            vm.resolve_virtual_method(attrs, "getValue", "(Ljava/lang/String;)Ljava/lang/String;")?;
+        let value = vm
+            .invoke_method(class, method, vec![Value::Ref(attrs), Value::Ref(key)])?
+            .as_ref();
+        boolean(!value.is_null() && vm.string_or_empty(value).eq_ignore_ascii_case("true"))
+    }),
 ];
 
 /// `java.util.jar.JarFile`: a zip archive with jar-specific entry and manifest access.

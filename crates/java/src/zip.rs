@@ -1197,6 +1197,7 @@ fn zip_entry_from(
         i64::from(entry.compressed_size),
     );
     write_long_field(vm, instance, "crc", i64::from(entry.crc32));
+    write_long_field(vm, instance, "offset", i64::from(entry.local_header_offset));
     write_int_field_named(vm, instance, "method", i32::from(entry.compression));
     Ok(instance)
 }
@@ -1261,6 +1262,30 @@ pub(crate) fn zip_file_ensure_open(vm: &mut Vm<'_>, this: ObjectRef) -> Result<(
     Ok(())
 }
 
+/// Copy a `ZipEntry` into a fresh `JarEntry`, carrying the name and the zip
+/// metadata across: `JarFile.stream()` yields `JarEntry` elements, as the JDK does.
+pub(crate) fn zip_entry_to_jar_entry(vm: &mut Vm<'_>, ze: ObjectRef) -> Result<ObjectRef, VmError> {
+    let class = vm.resolve_class("java/util/jar/JarEntry")?;
+    let je = vm.new_instance(class)?;
+    let name = read_string_field(vm, ze, "name").unwrap_or_default();
+    let name_ref = vm.make_string(&name)?;
+    let (declaring, ctor) = vm
+        .find_method(class, "<init>", "(Ljava/lang/String;)V")
+        .ok_or_else(|| VmError::internal("JarEntry(String) missing"))?;
+    vm.invoke_method(declaring, ctor, vec![Value::Ref(je), Value::Ref(name_ref)])?;
+    for field in ["time", "size", "compressedSize", "crc", "offset"] {
+        write_long_field(vm, je, field, read_long_field(vm, ze, field));
+    }
+    write_int_field_named(vm, je, "method", read_int_field(vm, ze, "method"));
+    if let Some(extra) = read_ref_field(vm, ze, "extra", "[B") {
+        write_ref_field(vm, je, "extra", "[B", extra);
+    }
+    if let Some(comment) = read_ref_field(vm, ze, "comment", "Ljava/lang/String;") {
+        write_ref_field(vm, je, "comment", "Ljava/lang/String;", comment);
+    }
+    Ok(je)
+}
+
 fn zip_file_bytes(vm: &mut Vm<'_>, this: ObjectRef) -> Result<Vec<u8>, VmError> {
     let raw = vm
         .read_ref_field(this, vm.class_of(this), "bytes", "[B")
@@ -1283,6 +1308,36 @@ pub(crate) fn zip_file_read(
         .ok_or_else(|| vm.throw_new("java/util/zip/ZipException", Some("no such entry")))
 }
 
+/// Read the member a `ZipEntry` handle refers to. Entries obtained from this
+/// ZipFile carry their central-directory local-header offset, so duplicate
+/// names resolve to the exact entry the caller holds (the JDK looks the entry
+/// up by position, not by name). A foreign entry without a matching offset
+/// falls back to the name lookup.
+fn zip_file_read_for_entry(
+    vm: &mut Vm<'_>,
+    this: ObjectRef,
+    entry: ObjectRef,
+) -> Result<Vec<u8>, VmError> {
+    let name = read_string_field(vm, entry, "name").unwrap_or_default();
+    let offset = read_long_field(vm, entry, "offset");
+    let bytes = zip_file_bytes(vm, this)?;
+    let archive = oxjvm_platform::zip::ZipArchive::new(&bytes)
+        .map_err(|_| vm.throw_new("java/util/zip/ZipException", Some("malformed zip")))?;
+    if let Some(cen) = archive
+        .entries()
+        .iter()
+        .find(|cen| i64::from(cen.local_header_offset) == offset && cen.name == name)
+    {
+        return archive
+            .read_entry(cen)
+            .map_err(|_| vm.throw_new("java/util/zip/ZipException", Some("invalid entry")));
+    }
+    archive
+        .read(&name)
+        .map_err(|_| vm.throw_new("java/util/zip/ZipException", Some("invalid entry")))?
+        .ok_or_else(|| vm.throw_new("java/util/zip/ZipException", Some("no such entry")))
+}
+
 pub(crate) fn zip_file_input_stream(vm: &mut Vm<'_>, data: &[u8]) -> Result<Value, VmError> {
     let class = vm.resolve_class("java/io/ByteArrayInputStream")?;
     let instance = vm.new_instance(class)?;
@@ -1298,7 +1353,7 @@ pub(crate) fn zip_file_input_stream(vm: &mut Vm<'_>, data: &[u8]) -> Result<Valu
     object(instance)
 }
 
-const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
+const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 12] = [
     method("<init>", "(Ljava/io/File;)V", ACC_PUBLIC, |vm, _, args| {
         let file = ref_arg(args, 1);
         if file.is_null() {
@@ -1367,8 +1422,7 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
             if entry.is_null() {
                 return Err(vm.throw_new("java/lang/NullPointerException", None));
             }
-            let name = read_string_field(vm, entry, "name").unwrap_or_default();
-            let data = zip_file_read(vm, this, &name)?;
+            let data = zip_file_read_for_entry(vm, this, entry)?;
             let stream = match zip_file_input_stream(vm, &data)? {
                 Value::Ref(stream) => stream,
                 _ => return Err(VmError::internal("ZipFile.getInputStream stream missing")),
@@ -1410,6 +1464,18 @@ const ZIP_FILE_METHODS: [oxjvm_vm::NativeMethodDef; 11] = [
         let list = zip_file_entries(vm, this);
         int(crate::util::array_list_elements(vm, list).len() as i32)
     }),
+    method(
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        ACC_PUBLIC,
+        |vm, _, args| {
+            let this = receiver(args);
+            zip_file_ensure_open(vm, this)?;
+            let list = zip_file_entries(vm, this);
+            let elements = crate::util::array_list_elements(vm, list);
+            object(crate::stream::stream_from(vm, elements)?)
+        },
+    ),
     method(
         "getName",
         "()Ljava/lang/String;",

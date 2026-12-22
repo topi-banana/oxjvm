@@ -108,14 +108,13 @@ impl<'a> ZipArchive<'a> {
             .filter(|&end| end <= bytes.len())
             .ok_or(ZipError::Malformed("comment extends past end"))?;
         let comment = String::from_utf8_lossy(&bytes[comment_start..comment_end]).into_owned();
-        let entry_count = read_u16(bytes, eocd + 10)? as usize;
         let directory_size = read_u32(bytes, eocd + 12)? as usize;
         let directory_offset = read_u32(bytes, eocd + 16)? as usize;
         let directory_end = directory_offset
             .checked_add(directory_size)
             .filter(|&end| end <= bytes.len())
             .ok_or(ZipError::Malformed("central directory extends past end"))?;
-        let mut entries = Vec::with_capacity(entry_count);
+        let mut entries = Vec::new();
         let mut offset = directory_offset;
         while offset + 46 <= directory_end {
             if read_u32(bytes, offset)? != CENTRAL_SIGNATURE {
@@ -148,9 +147,9 @@ impl<'a> ZipArchive<'a> {
             });
             offset = name_end + extra_len + comment_len;
         }
-        if entries.len() != entry_count {
-            return Err(ZipError::Malformed("central directory entry count"));
-        }
+        // The END total-entry count may disagree with the central directory
+        // (some writers patch it incorrectly); the JDK trusts the actual CEN
+        // entries, so a mismatch is not an error.
         Ok(Self {
             bytes,
             entries,
